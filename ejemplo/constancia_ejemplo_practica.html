@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="es-MX"><head><meta charset="utf-8">
+<title>Constancia de adquisición — CI-TIJ/UIDT/555/2026 — indicio 03</title>
+<style>
+body{font:11pt/1.5 "Noto Sans",Arial,sans-serif;max-width:860px;margin:24px auto;color:#111;padding:0 16px}
+.franja{height:6px;background:linear-gradient(90deg,#168B50 0 33%,#f4f4f4 33% 66%,#CE1126 66%)}
+h1{font-size:17pt;margin:12px 0 2px} h2{font-size:12pt;border-bottom:1px solid #999;margin-top:22px;padding-bottom:3px}
+.sub{color:#555;margin:0 0 6px}
+table{border-collapse:collapse;width:100%;margin:6px 0}
+th,td{border:1px solid #bbb;padding:5px 8px;text-align:left;vertical-align:top;font-size:10pt}
+th{background:#f1f1f1;width:32%}
+.h{font-family:"DejaVu Sans Mono",monospace;font-size:8.5pt;word-break:break-all}
+.estado{font-size:15pt;font-weight:700;color:#168B50;border:2px solid #168B50;padding:8px 12px;display:inline-block;margin:8px 0}
+.practica{font-size:16pt;font-weight:800;color:#CE1126;border:3px dashed #CE1126;padding:8px;text-align:center;margin:10px 0}
+.firmas{display:flex;gap:40px;margin-top:50px} .firmas div{flex:1;border-top:1px solid #000;padding-top:6px;text-align:center;font-size:10pt}
+.nota{font-size:9pt;color:#555}
+pre{font-size:8pt;background:#f6f6f6;padding:8px;white-space:pre-wrap;border:1px solid #ddd}
+@media print{body{margin:0} .noimprimir{display:none}}
+</style></head><body>
+<div class="franja"></div>
+<h1>Constancia de adquisición de evidencia digital</h1>
+<p class="sub">PeritoMX Versión Azteca · Tezcatl 1.2 — Adquisición forense · Comunidad PeritoMX</p>
+<div class='practica'>PRÁCTICA — NO VÁLIDA COMO EVIDENCIA</div>
+<div class="estado">Adquisición VERIFICADA</div>
+
+<h2>1. Datos del caso</h2>
+<table>
+<tr><th>Carpeta de investigación / caso</th><td>CI-TIJ/UIDT/555/2026</td></tr>
+<tr><th>Número de indicio</th><td>03</td></tr>
+<tr><th>Descripción del indicio</th><td>Memoria USB 100 MB</td></tr>
+<tr><th>Autoridad solicitante / oficio</th><td>MP</td></tr>
+<tr><th>Lugar de la adquisición</th><td>Tijuana</td></tr>
+<tr><th>Perito</th><td>María Fernanda López Ruiz</td></tr>
+<tr><th>Cédula profesional</th><td>12345678</td></tr>
+<tr><th>Teléfono de contacto del perito</th><td>664 123 4567</td></tr>
+</table>
+
+<h2>2. Identificación del dispositivo (indicio)</h2>
+<table>
+<tr><th>Dispositivo</th><td>/home/perito/practica/evidencia_practica.img</td></tr>
+<tr><th>Marca / modelo</th><td>Archivo de práctica</td></tr>
+<tr><th>Número de serie</th><td>—</td></tr>
+<tr><th>Conexión</th><td>ARCHIVO</td></tr>
+<tr><th>Capacidad</th><td>314 572 800 bytes (314.6 MB)</td></tr>
+<tr><th>Sectores leídos</th><td>614400 de 512 bytes</td></tr>
+<tr><th>Protección contra escritura</th><td>No aplica (archivo de práctica).</td></tr>
+<tr><th>Bloqueador de escritura</th><td>No aplica (archivo de práctica).</td></tr>
+<tr><th>Área oculta HPA</th><td>no aplica (archivo)</td></tr>
+<tr><th>Área oculta DCO</th><td>no aplica (archivo)</td></tr>
+</table>
+
+<p class="nota">La salida completa de lsblk, blockdev, udevadm, hdparm (HPA y DCO)
+y smartctl está en <i>identificacion_dispositivo.txt</i>.</p>
+
+<h2>3. Procedimiento</h2>
+<table>
+<tr><th>Herramienta</th><td>Tezcatl 1.2 (Comunidad PeritoMX) · motor dc3dd 7.2.646</td></tr>
+<tr><th>SHA-256 del programa</th><td><span class='h'>5730f3002bbebfc448f5df3f1deb36233649d8858a742996b72192b7288ba1ac</span></td></tr>
+<tr><th>Validación de la herramienta</th><td>APROBADA el 2026-12-11 por María Fernanda López Ruiz (prueba interna) · informe SHA-256 8597c67896593ba061977e9b7b1b8386454000acaa455c9d90d7b887b5d674d1</td></tr>
+<tr><th>Orden ejecutada</th><td><span class='h'>dc3dd if=/home/perito/practica/evidencia_practica.img hof=/media/perito/DESTINO/CI-TIJ_UIDT_555_2026_IND-03_20261211-160133/CI-TIJ_UIDT_555_2026_IND-03.dd hash=sha256 hash=md5 log=/media/perito/DESTINO/CI-TIJ_UIDT_555_2026_IND-03_20261211-160133/dc3dd.log hlog=/media/perito/DESTINO/CI-TIJ_UIDT_555_2026_IND-03_20261211-160133/hashes.log</span></td></tr>
+<tr><th>Inicio</th><td>11/12/2026 16:01:33 (PST, UTC-08:00)</td></tr>
+<tr><th>Término</th><td>11/12/2026 16:01:39 (PST, UTC-08:00)</td></tr>
+<tr><th>Reloj del equipo</th><td>zona horaria America/Tijuana, sincronizado por internet (NTP)</td></tr>
+<tr><th>Sistema</th><td>PeritoMX Versión Azteca · Linux 7.0.0-44-generic · equipo equipo-perito · usuario perito</td></tr>
+<tr><th>Destino</th><td>/media/perito/DESTINO/CI-TIJ_UIDT_555_2026_IND-03_20261211-160133</td></tr>
+<tr><th>Disco de destino</th><td>—</td></tr>
+<tr><th>Archivo(s) de imagen</th><td>CI-TIJ_UIDT_555_2026_IND-03.dd</td></tr>
+<tr><th>Sectores escritos</th><td>614400</td></tr>
+<tr><th>Sectores ilegibles (rellenados con ceros)</th><td>0</td></tr>
+</table>
+
+<h2>4. Resultados de integridad</h2>
+<table>
+<tr><th style="width:10%">Algoritmo</th><th>Hash del indicio (origen)</th><th>Hash de la imagen (copia)</th><th style="width:14%">Resultado</th></tr>
+<tr><td>SHA256</td><td class='h'>ba4459b3758530d11f91c14262ac2f0984bfd49ba0f761ffd6716e37b77ac525</td><td class='h'>ba4459b3758530d11f91c14262ac2f0984bfd49ba0f761ffd6716e37b77ac525</td><td>✔ coincide</td></tr><tr><td>MD5</td><td class='h'>8806dc0928f9fdb9032dcbc396950f71</td><td class='h'>8806dc0928f9fdb9032dcbc396950f71</td><td>✔ coincide</td></tr>
+</table>
+<p><b>Segundo método independiente:</b> SHA-256 recalculado sobre la imagen con hashlib/OpenSSL (Python 3.14.4), herramienta distinta de dc3dd:<br><span class='h'>ba4459b3758530d11f91c14262ac2f0984bfd49ba0f761ffd6716e37b77ac525</span> — <b style='color:#168B50'>coincide con el hash del indicio</b></p>
+<p><b>Hash del indicio al terminar</b> (nueva lectura del original, NIST SP 800-86 §4.2.2):<br><span class='h'>ba4459b3758530d11f91c14262ac2f0984bfd49ba0f761ffd6716e37b77ac525</span> — <b style='color:#168B50'>idéntico al inicial: el original no cambió</b></p>
+<p>El hash principal es <b>SHA-256</b>; MD5 se registra solo como complemento.
+La imagen y las bitácoras de dc3dd quedaron con permisos de solo lectura. Los hashes
+SHA-256 de todos los archivos generados están en <i>SHA256SUMS</i>.</p>
+
+<h2>5. Observaciones</h2>
+<p>—</p>
+
+
+
+
+<div class="firmas"><div>María Fernanda López Ruiz<br>Perito · Cédula 12345678<br>Tel. 664 123 4567<br>Firma</div>
+<div>Nombre, cargo y firma<br>de quien recibe / testigo</div></div>
+
+<h2>Bitácora de dc3dd</h2>
+<pre>
+dc3dd 7.2.646 started at 2026-12-11 16:01:33 -0800
+compiled options:
+command line /usr/bin/dc3dd if=/home/perito/practica/evidencia_practica.img hof=/media/perito/DESTINO/CI-TIJ_UIDT_555_2026_IND-03_20261211-160133/CI-TIJ_UIDT_555_2026_IND-03.dd hash=sha256 hash=md5 log=/media/perito/DESTINO/CI-TIJ_UIDT_555_2026_IND-03_20261211-160133/dc3dd.log hlog=/media/perito/DESTINO/CI-TIJ_UIDT_555_2026_IND-03_20261211-160133/hashes.log
+sector size: 512 bytes (assumed)
+   314572800 bytes ( 300 M ) copied ( 100% ), 3.20451 s, 94 M/s
+   314572800 bytes ( 300 M ) hashed ( 100% ), 1.50155 s, 200 M/s
+
+input results for file `/home/perito/practica/evidencia_practica.img&#x27;:
+   614400 sectors in
+   8806dc0928f9fdb9032dcbc396950f71 (md5)
+   ba4459b3758530d11f91c14262ac2f0984bfd49ba0f761ffd6716e37b77ac525 (sha256)
+
+output results for file `/media/perito/DESTINO/CI-TIJ_UIDT_555_2026_IND-03_20261211-160133/CI-TIJ_UIDT_555_2026_IND-03.dd&#x27;:
+   614400 sectors out
+   [ok] 8806dc0928f9fdb9032dcbc396950f71 (md5)
+   [ok] ba4459b3758530d11f91c14262ac2f0984bfd49ba0f761ffd6716e37b77ac525 (sha256)
+
+dc3dd completed at 2026-12-11 16:01:37 -0800
+
+</pre>
+<p class="nota">Documento generado automáticamente el 11/12/2026 16:01:39 (PST, UTC-08:00). Es un apoyo
+técnico: no sustituye el Registro de Cadena de Custodia (RCC) ni los formatos oficiales
+de la Guía Nacional de Cadena de Custodia (Anexo 11, Evidencia Digital).</p>
+</body></html>

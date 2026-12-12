@@ -1,0 +1,1604 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Tezcatl — Adquisición forense guiada · Comunidad PeritoMX
+De perito para perito.
+
+Asistente gráfico que guía la adquisición de un disco o memoria con dc3dd:
+datos del caso, selección segura del indicio (nunca el disco del sistema),
+protección contra escritura, destino, hashes SHA-256/MD5, verificación con
+un segundo método independiente y constancia de adquisición lista para
+imprimir y anexar a la cadena de custodia.
+
+Uso:  tezcatl            (modo normal)
+      tezcatl --practica (abre directamente en modo práctica)
+
+Licencia: GPL-3.0-or-later
+"""
+
+import datetime
+import getpass
+import glob
+import hashlib
+import html
+import json
+import os
+import platform
+import re
+import shutil
+import socket
+import subprocess
+import sys
+
+from PyQt5.QtCore import Qt, QProcess, QThread, pyqtSignal, QUrl, QTimer
+from PyQt5.QtGui import QIcon, QFont, QDesktopServices, QColor, QPixmap
+from PyQt5.QtWidgets import (
+    QApplication, QWizard, QWizardPage, QLabel, QLineEdit, QVBoxLayout,
+    QHBoxLayout, QFormLayout, QCheckBox, QPushButton, QTableWidget,
+    QTableWidgetItem, QHeaderView, QAbstractItemView, QFileDialog,
+    QMessageBox, QInputDialog, QComboBox, QProgressBar, QPlainTextEdit,
+    QTextBrowser, QGroupBox, QFrame, QWidget, QSizePolicy, QDialog,
+    QDialogButtonBox,
+)
+
+VERSION_APP = "1.0"
+NOMBRE_APP = "Tezcatl"
+DESCRIPCION_APP = "Adquisición forense · Comunidad PeritoMX"
+CONFIG = os.path.expanduser("~/.config/peritomx/adquisicion.json")
+
+VERDE = "#168B50"
+ROJO = "#CE1126"
+ORO = "#B8860B"
+GRIS = "#5c6b7a"
+
+
+# ───────────────────────── utilidades del sistema ─────────────────────────
+
+def ejecutar(cmd, entrada=None, timeout=60):
+    """Ejecuta una orden y devuelve (código, salida, error). Nunca lanza."""
+    try:
+        r = subprocess.run(
+            cmd, input=entrada, capture_output=True, text=True,
+            timeout=timeout, env=dict(os.environ, LC_ALL="C"),
+        )
+        return r.returncode, r.stdout, r.stderr
+    except FileNotFoundError:
+        return 127, "", f"No se encontró la orden: {cmd[0]}"
+    except subprocess.TimeoutExpired:
+        return 124, "", "Tiempo de espera agotado"
+
+
+def ejecutar_sudo(cmd, clave, timeout=60):
+    """Ejecuta con sudo; la contraseña va por la entrada estándar."""
+    return ejecutar(["sudo", "-S", "-k", "-p", ""] + cmd,
+                    entrada=(clave or "") + "\n", timeout=timeout)
+
+
+def ahora():
+    return datetime.datetime.now().astimezone()
+
+
+def fecha_texto(dt):
+    return dt.strftime("%d/%m/%Y %H:%M:%S") + f" ({dt.tzname()}, UTC{dt.strftime('%z')[:3]}:{dt.strftime('%z')[3:]})"
+
+
+def tamano_humano(n):
+    if n is None:
+        return "—"
+    n = float(n)
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1000 or u == "TB":
+            return f"{n:.1f} {u}" if u != "B" else f"{int(n)} B"
+        n /= 1000.0
+
+
+def bytes_texto(n):
+    return f"{n:,} bytes".replace(",", " ")
+
+
+def limpiar_nombre(t):
+    t = re.sub(r"[^A-Za-z0-9._-]+", "_", t.strip())
+    return t.strip("._") or "sin_nombre"
+
+
+def info_reloj():
+    """Zona horaria y si el reloj está sincronizado (NTP)."""
+    _, out, _ = ejecutar(["timedatectl", "show", "-p", "Timezone",
+                          "-p", "NTPSynchronized"])
+    d = dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
+    return d.get("Timezone", "desconocida"), d.get("NTPSynchronized") == "yes"
+
+
+def version_sistema():
+    try:
+        with open("/etc/os-release") as f:
+            for l in f:
+                if l.startswith("PRETTY_NAME="):
+                    return l.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return "desconocido"
+
+
+def version_dc3dd():
+    _, out, err = ejecutar(["dc3dd", "--version"])
+    m = re.search(r"dc3dd\)?\s*([\d.]+)", out + err)
+    return m.group(1) if m else "desconocida"
+
+
+def discos_de(origen):
+    """Discos físicos de los que depende un dispositivo (atraviesa LVM/LUKS)."""
+    if not origen or not origen.startswith("/dev/"):
+        return set()
+    _, out, _ = ejecutar(["lsblk", "-s", "-n", "-o", "PATH,TYPE", origen])
+    return {p.split()[0] for p in out.splitlines()
+            if len(p.split()) == 2 and p.split()[1] == "disk"}
+
+
+def discos_del_sistema():
+    """Discos donde está instalado PeritoMX: nunca se ofrecen como indicio."""
+    sistema = set()
+    for punto in ("/", "/boot", "/boot/efi", "/home", "/var", "/usr"):
+        _, out, _ = ejecutar(["findmnt", "-n", "-o", "SOURCE", punto])
+        for s in out.split():
+            sistema |= discos_de(re.sub(r"\[.*\]$", "", s))
+    _, out, _ = ejecutar(["swapon", "--show=NAME", "--noheadings"])
+    for s in out.split():
+        sistema |= discos_de(s)
+    return sistema
+
+
+def listar_discos():
+    _, out, _ = ejecutar(["lsblk", "-J", "-b", "-o",
+                          "NAME,PATH,SIZE,MODEL,SERIAL,VENDOR,TRAN,RO,RM,"
+                          "TYPE,MOUNTPOINTS,FSTYPE,LABEL"])
+    try:
+        datos = json.loads(out)["blockdevices"]
+    except (ValueError, KeyError):
+        return []
+    sistema = discos_del_sistema()
+    discos = []
+    for d in datos:
+        if d.get("type") != "disk" or d["name"].startswith(("zram", "ram")):
+            continue
+        montados = []
+
+        def recorrer(n):
+            for m in n.get("mountpoints") or []:
+                if m:
+                    montados.append(m)
+            for h in n.get("children") or []:
+                recorrer(h)
+        recorrer(d)
+        particiones = [h["path"] for h in d.get("children") or []]
+        discos.append({
+            "ruta": d["path"],
+            "nombre": d["name"],
+            "tamano": int(d.get("size") or 0),
+            "modelo": (d.get("model") or "").strip(),
+            "serie": (d.get("serial") or "").strip(),
+            "marca": (d.get("vendor") or "").strip(),
+            "conexion": (d.get("tran") or "").upper(),
+            "ro": bool(d.get("ro")) if not isinstance(d.get("ro"), str) else d.get("ro") == "1",
+            "extraible": bool(d.get("rm")),
+            "sistema": d["path"] in sistema,
+            "montados": montados,
+            "particiones": particiones,
+            "loop": d["name"].startswith("loop"),
+        })
+    return discos
+
+
+def estado_ro(ruta):
+    try:
+        with open(f"/sys/class/block/{os.path.basename(ruta)}/ro") as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return None
+
+
+def info_destino(carpeta):
+    """(dispositivo, sistema de archivos, bytes libres, discos físicos)."""
+    _, out, _ = ejecutar(["df", "-B1", "--output=source,fstype,avail", carpeta])
+    lineas = out.strip().splitlines()
+    if len(lineas) < 2:
+        return None, None, 0, set()
+    p = lineas[-1].split()
+    if len(p) < 3:
+        return None, None, 0, set()
+    return p[0], p[1], int(p[2]), discos_de(p[0])
+
+
+# ───────────────────────── configuración guardada ─────────────────────────
+
+def leer_config():
+    try:
+        with open(CONFIG) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def guardar_config(d):
+    try:
+        os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+        with open(CONFIG, "w") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+    except OSError:
+        pass
+
+
+# ───────────────────────── widgets de apoyo ─────────────────────────
+
+def encabezado(titulo, subtitulo):
+    caja = QFrame()
+    caja.setObjectName("encabezado")
+    lay = QHBoxLayout(caja)
+    lay.setContentsMargins(12, 10, 12, 10)
+    icono = QLabel()
+    ic = QIcon.fromTheme("peritomxos-adquisicion", QIcon.fromTheme("drive-harddisk"))
+    icono.setPixmap(ic.pixmap(48, 48))
+    lay.addWidget(icono)
+    textos = QVBoxLayout()
+    t = QLabel(f"<span style='font-size:15pt;font-weight:700'>{titulo}</span>")
+    s = QLabel(f"<span style='color:{GRIS}'>{subtitulo}</span>")
+    s.setWordWrap(True)
+    textos.addWidget(t)
+    textos.addWidget(s)
+    lay.addLayout(textos, 1)
+    return caja
+
+
+def franja_tricolor():
+    f = QFrame()
+    f.setFixedHeight(4)
+    f.setStyleSheet(f"background: qlineargradient(x1:0,y1:0,x2:1,y2:0,"
+                    f"stop:0 {VERDE}, stop:0.333 {VERDE}, stop:0.334 #f4f4f4,"
+                    f"stop:0.666 #f4f4f4, stop:0.667 {ROJO}, stop:1 {ROJO});")
+    return f
+
+
+def aviso(texto, color):
+    l = QLabel(texto)
+    l.setWordWrap(True)
+    l.setTextFormat(Qt.RichText)
+    l.setStyleSheet(f"border-left:4px solid {color}; padding:8px 10px;"
+                    f"background:rgba(0,0,0,0.04); border-radius:4px;")
+    return l
+
+
+class Pagina(QWizardPage):
+    def __init__(self, titulo, subtitulo):
+        super().__init__()
+        self.lay = QVBoxLayout(self)
+        self.lay.addWidget(encabezado(titulo, subtitulo))
+        self.lay.addWidget(franja_tricolor())
+
+    @property
+    def asistente(self):
+        return self.wizard()
+
+
+# ───────────────────────── página 1: inicio ─────────────────────────
+
+class PaginaInicio(Pagina):
+    def __init__(self, practica):
+        super().__init__(f"Tezcatl {VERSION_APP} — Adquisición forense",
+                         "«Espejo» en náhuatl: copia fiel, bit a bit, del indicio · "
+                         "Comunidad de Peritos en Informática Forense · PeritoMX")
+        texto = QLabel(
+            "Este asistente le guía para obtener una <b>copia forense bit a bit</b> "
+            "de un disco o memoria con <b>dc3dd</b>, con hash <b>SHA-256</b>, "
+            "verificación automática y una <b>constancia de adquisición</b> "
+            "para anexar a la cadena de custodia.<br><br>"
+            "<b>Pasos:</b> 1. Nuevo caso (perito y datos) · 2. Indicio (disco de evidencia) · "
+            "3. Destino y opciones · 4. Confirmación · 5. Adquisición · 6. Resultado")
+        texto.setWordWrap(True)
+        self.lay.addWidget(texto)
+
+        self.lay.addWidget(aviso(
+            "<b>Antes de empezar:</b> conecte el indicio a través de un "
+            "<b>bloqueador de escritura físico</b> probado y conecte el disco de "
+            "destino. El asistente nunca le permitirá elegir el disco donde está "
+            "instalado PeritoMX.", ORO))
+
+        zona, sinc = info_reloj()
+        hora = fecha_texto(ahora())
+        if sinc:
+            self.lay.addWidget(aviso(
+                f"🕒 Reloj sincronizado por internet · zona horaria <b>{zona}</b> · "
+                f"{hora}", VERDE))
+        else:
+            self.lay.addWidget(aviso(
+                f"🕒 <b>El reloj NO está sincronizado</b> (zona {zona}, {hora}). "
+                "Verifique la fecha y hora antes de continuar: quedarán en la "
+                "constancia y en la bitácora.", ROJO))
+
+        self.chk_practica = QCheckBox(
+            "Modo práctica: usar un archivo en lugar de un disco real")
+        self.chk_practica.setToolTip("La constancia saldrá marcada como PRÁCTICA")
+        self.chk_practica.setChecked(practica)
+        self.lay.addWidget(self.chk_practica)
+        self.registerField("practica", self.chk_practica)
+        self.lay.addStretch(1)
+
+
+# ───────────────────────── registro de peritos ─────────────────────────
+
+PERITOS = os.path.expanduser("~/.config/peritomx/peritos.json")
+
+
+def solo_digitos(t):
+    return re.sub(r"\D", "", t or "")
+
+
+def formato_telefono(t):
+    d = solo_digitos(t)
+    if len(d) == 12 and d.startswith("52"):
+        d = d[2:]
+    return f"{d[:3]} {d[3:6]} {d[6:]}" if len(d) == 10 else t.strip()
+
+
+def leer_peritos():
+    try:
+        with open(PERITOS) as f:
+            lista = json.load(f)
+        if isinstance(lista, list):
+            return [p for p in lista if isinstance(p, dict) and p.get("nombre")]
+    except (OSError, ValueError):
+        pass
+    # migración: perito guardado por la versión anterior
+    cfg = leer_config()
+    if cfg.get("perito"):
+        return [{"nombre": cfg["perito"], "cedula": cfg.get("cedula", ""),
+                 "telefono": ""}]
+    return []
+
+
+def guardar_peritos(lista):
+    os.makedirs(os.path.dirname(PERITOS), exist_ok=True)
+    tmp = PERITOS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(lista, f, ensure_ascii=False, indent=2)
+    os.chmod(tmp, 0o600)          # datos personales: solo el usuario los lee
+    os.replace(tmp, PERITOS)
+
+
+class DialogoPerito(QDialog):
+    """Alta o edición de un perito."""
+
+    def __init__(self, padre, perito=None, existentes=()):
+        super().__init__(padre)
+        self.setWindowTitle("Editar perito" if perito else "Alta de perito")
+        self.existentes = existentes
+        lay = QVBoxLayout(self)
+        lay.addWidget(encabezado("Editar perito" if perito else "Alta de perito",
+                                 "Datos del perito que firmará las constancias."))
+        lay.addWidget(franja_tricolor())
+        form = QFormLayout()
+        p = perito or {}
+        self.nombre = QLineEdit(p.get("nombre", ""))
+        self.nombre.setPlaceholderText("Nombre completo")
+        self.cedula = QLineEdit(p.get("cedula", ""))
+        self.cedula.setPlaceholderText("Ej. 12345678")
+        self.telefono = QLineEdit(p.get("telefono", ""))
+        self.telefono.setPlaceholderText("10 dígitos, ej. 664 123 4567")
+        form.addRow("Nombre del perito *", self.nombre)
+        form.addRow("Cédula profesional *", self.cedula)
+        form.addRow("Teléfono de contacto *", self.telefono)
+        lay.addLayout(form)
+        self.error = QLabel()
+        self.error.setStyleSheet(f"color:{ROJO}")
+        self.error.setWordWrap(True)
+        lay.addWidget(self.error)
+        botones = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        botones.button(QDialogButtonBox.Save).setText("Guardar")
+        botones.button(QDialogButtonBox.Cancel).setText("Cancelar")
+        botones.accepted.connect(self.validar)
+        botones.rejected.connect(self.reject)
+        lay.addWidget(botones)
+        self.resize(520, 0)
+
+    def validar(self):
+        nombre = " ".join(self.nombre.text().split())
+        cedula = solo_digitos(self.cedula.text())
+        tel = solo_digitos(self.telefono.text())
+        if len(tel) == 12 and tel.startswith("52"):
+            tel = tel[2:]
+        errores = []
+        if len(nombre) < 5 or len(nombre.split()) < 2:
+            errores.append("Escriba el nombre completo (nombre y apellidos).")
+        if re.search(r"[^\d\s-]", self.cedula.text()) or not 4 <= len(cedula) <= 10:
+            errores.append("La cédula profesional debe tener solo números (de 4 a 10 dígitos).")
+        if len(tel) != 10:
+            errores.append("El teléfono debe tener 10 dígitos.")
+        if cedula and cedula in self.existentes:
+            errores.append("Ya existe un perito con esa cédula profesional.")
+        if errores:
+            self.error.setText("<br>".join(errores))
+            return
+        self.datos = {"nombre": nombre, "cedula": cedula,
+                      "telefono": formato_telefono(tel)}
+        self.accept()
+
+
+# ───────────────────────── página 2: nuevo caso ─────────────────────────
+
+class PaginaCaso(Pagina):
+    def __init__(self):
+        super().__init__("1. Nuevo caso",
+                         "Elija el perito responsable y capture los datos del caso.")
+        cfg = leer_config()
+        self.peritos = leer_peritos()
+
+        # perito responsable
+        g1 = QGroupBox("Perito responsable")
+        l1 = QVBoxLayout(g1)
+        fila = QHBoxLayout()
+        self.cmb_perito = QComboBox()
+        self.cmb_perito.currentIndexChanged.connect(self.al_cambiar_perito)
+        self.btn_alta = QPushButton(QIcon.fromTheme("list-add-user", QIcon.fromTheme("list-add")),
+                                    "Alta de perito")
+        self.btn_editar = QPushButton(QIcon.fromTheme("document-edit"), "Editar")
+        self.btn_baja = QPushButton(QIcon.fromTheme("list-remove"), "Baja")
+        self.btn_alta.clicked.connect(self.alta)
+        self.btn_editar.clicked.connect(self.editar)
+        self.btn_baja.clicked.connect(self.baja)
+        fila.addWidget(self.cmb_perito, 1)
+        for b in (self.btn_alta, self.btn_editar, self.btn_baja):
+            fila.addWidget(b)
+        l1.addLayout(fila)
+        self.lbl_perito = QLabel()
+        self.lbl_perito.setTextFormat(Qt.RichText)
+        l1.addWidget(self.lbl_perito)
+        self.lay.addWidget(g1)
+
+        # caso e indicio
+        g2 = QGroupBox("Datos del caso")
+        form = QFormLayout(g2)
+        self.campos = {}
+
+        def campo(clave, etiqueta, ejemplo, obligatorio=True, valor=""):
+            e = QLineEdit(valor)
+            e.setPlaceholderText(ejemplo)
+            self.campos[clave] = e
+            form.addRow(etiqueta + (" *" if obligatorio else ""), e)
+            if obligatorio:
+                e.textChanged.connect(self.completeChanged)
+
+        campo("caso", "Número de caso / carpeta de investigación",
+              "Ej. CI-TIJ/UIDT/123/2026")
+        campo("autoridad", "Autoridad solicitante / oficio",
+              "Ej. Ministerio Público, oficio FGE/123/2026", obligatorio=False)
+        campo("lugar", "Lugar de la adquisición", "Ej. Tijuana, Baja California",
+              obligatorio=False, valor=cfg.get("lugar", ""))
+        campo("indicio", "Número de indicio", "Ej. 01")
+        campo("descripcion", "Descripción del indicio",
+              "Ej. Memoria USB marca Kingston, color negro, 32 GB")
+        campo("observaciones", "Observaciones", "Opcional", obligatorio=False)
+        self.lay.addWidget(g2)
+        self.lay.addWidget(QLabel(f"<span style='color:{GRIS}'>* obligatorio</span>"))
+        self.lay.addStretch(1)
+        self.llenar_combo(cfg.get("ultimo_perito"))
+
+    # ── registro de peritos
+    def llenar_combo(self, cedula=None):
+        self.cmb_perito.blockSignals(True)
+        self.cmb_perito.clear()
+        if not self.peritos:
+            self.cmb_perito.addItem("— No hay peritos registrados: use «Alta de perito» —", None)
+        else:
+            self.cmb_perito.addItem("— Seleccione el perito —", None)
+            for p in sorted(self.peritos, key=lambda x: x["nombre"].lower()):
+                self.cmb_perito.addItem(f"{p['nombre']}  ·  cédula {p['cedula'] or '—'}", p)
+            for i in range(self.cmb_perito.count()):
+                d = self.cmb_perito.itemData(i)
+                if d and cedula and d.get("cedula") == cedula:
+                    self.cmb_perito.setCurrentIndex(i)
+            if len(self.peritos) == 1:
+                self.cmb_perito.setCurrentIndex(1)
+        self.cmb_perito.blockSignals(False)
+        self.al_cambiar_perito()
+
+    def perito(self):
+        return self.cmb_perito.currentData()
+
+    def al_cambiar_perito(self):
+        p = self.perito()
+        self.btn_editar.setEnabled(p is not None)
+        self.btn_baja.setEnabled(p is not None)
+        if p:
+            falta = "" if p.get("telefono") and p.get("cedula") else \
+                f" <span style='color:{ROJO}'>· faltan datos: pulse Editar</span>"
+            self.lbl_perito.setText(
+                f"Cédula profesional: <b>{html.escape(p.get('cedula') or '—')}</b> · "
+                f"Teléfono de contacto: <b>{html.escape(p.get('telefono') or '—')}</b>{falta}")
+        else:
+            self.lbl_perito.setText(f"<span style='color:{GRIS}'>Seleccione o dé de alta "
+                                    "al perito que realizará la adquisición.</span>")
+        self.completeChanged.emit()
+
+    def cedulas(self, excepto=None):
+        return {p["cedula"] for p in self.peritos if p is not excepto and p.get("cedula")}
+
+    def guardar(self, cedula):
+        try:
+            guardar_peritos(self.peritos)
+        except OSError as e:
+            QMessageBox.warning(self, NOMBRE_APP, f"No se pudo guardar el registro: {e}")
+        self.llenar_combo(cedula)
+
+    def alta(self):
+        d = DialogoPerito(self, existentes=self.cedulas())
+        if d.exec_():
+            self.peritos.append(d.datos)
+            self.guardar(d.datos["cedula"])
+
+    def editar(self):
+        p = self.perito()
+        if not p:
+            return
+        d = DialogoPerito(self, p, existentes=self.cedulas(excepto=p))
+        if d.exec_():
+            p.update(d.datos)
+            self.guardar(p["cedula"])
+
+    def baja(self):
+        p = self.perito()
+        if not p:
+            return
+        if QMessageBox.question(
+                self, NOMBRE_APP,
+                f"¿Dar de baja a {p['nombre']} del registro de peritos?\n\n"
+                "Las constancias ya generadas no se modifican.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+            self.peritos.remove(p)
+            self.guardar(None)
+
+    # ── asistente
+    def initializePage(self):
+        # cada caso empieza en blanco; se conservan el perito y el lugar
+        for k in ("caso", "autoridad", "indicio", "descripcion", "observaciones"):
+            self.campos[k].clear()
+
+    def isComplete(self):
+        p = self.perito()
+        return bool(p and p.get("cedula") and p.get("telefono")) and all(
+            self.campos[k].text().strip() for k in ("caso", "indicio", "descripcion"))
+
+    def datos(self):
+        d = {k: e.text().strip() for k, e in self.campos.items()}
+        p = self.perito()
+        d.update({"perito": p["nombre"], "cedula": p["cedula"],
+                  "telefono": p["telefono"]})
+        return d
+
+    def validatePage(self):
+        d = self.datos()
+        guardar_config({"lugar": d["lugar"], "ultimo_perito": d["cedula"]})
+        a = self.asistente
+        a.caso = d
+        if not self.field("practica") and not a.clave:
+            return a.pedir_clave()
+        return True
+
+
+# ───────────────────────── página 3: indicio ─────────────────────────
+
+class PaginaIndicio(Pagina):
+    def __init__(self):
+        super().__init__("2. Indicio (disco de evidencia)",
+                         "Seleccione el dispositivo que va a adquirir.")
+        # modo real
+        self.tabla = QTableWidget(0, 6)
+        self.tabla.setHorizontalHeaderLabels(
+            ["Dispositivo", "Capacidad", "Marca / modelo", "Núm. de serie",
+             "Conexión", "Estado"])
+        self.tabla.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tabla.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tabla.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tabla.verticalHeader().setVisible(False)
+        h = self.tabla.horizontalHeader()
+        h.setSectionResizeMode(QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(2, QHeaderView.Stretch)
+        self.tabla.itemSelectionChanged.connect(self.al_seleccionar)
+        self.btn_actualizar = QPushButton(QIcon.fromTheme("view-refresh"),
+                                          "Actualizar lista")
+        self.btn_actualizar.clicked.connect(self.actualizar)
+        self.lbl_vacio = aviso(
+            "No se detecta ningún disco aparte del sistema. Conecte el indicio "
+            "(de preferencia con el bloqueador) y pulse <b>Actualizar lista</b>.",
+            ORO)
+        self.lbl_estado = QLabel()
+        self.lbl_estado.setWordWrap(True)
+        self.chk_setro = QCheckBox(
+            "Activar además protección contra escritura por software (blockdev --setro)")
+        self.chk_setro.setToolTip("Complementa, no sustituye, al bloqueador físico")
+        self.chk_setro.setChecked(True)
+
+        # modo práctica
+        self.caja_practica = QGroupBox("Archivo de práctica")
+        lp = QVBoxLayout(self.caja_practica)
+        lp.addWidget(QLabel(
+            "Elija un archivo de imagen que hará las veces de «disco de evidencia», "
+            "o cree uno de 100 MB con datos aleatorios."))
+        fila = QHBoxLayout()
+        self.txt_archivo = QLineEdit()
+        self.txt_archivo.setReadOnly(True)
+        b1 = QPushButton("Elegir archivo…")
+        b1.clicked.connect(self.elegir_archivo)
+        b2 = QPushButton("Crear archivo de práctica (100 MB)")
+        b2.clicked.connect(self.crear_archivo)
+        fila.addWidget(self.txt_archivo, 1)
+        fila.addWidget(b1)
+        fila.addWidget(b2)
+        lp.addLayout(fila)
+
+        self.lay.addWidget(self.caja_practica)
+        self.lay.addWidget(self.lbl_vacio)
+        self.lay.addWidget(self.tabla, 1)
+        fila2 = QHBoxLayout()
+        fila2.addWidget(self.btn_actualizar)
+        fila2.addStretch(1)
+        self.lay.addLayout(fila2)
+        self.lay.addWidget(self.lbl_estado)
+        self.lay.addWidget(self.chk_setro)
+        self.discos = []
+
+    def initializePage(self):
+        practica = self.field("practica")
+        for w in (self.tabla, self.btn_actualizar, self.chk_setro, self.lbl_estado):
+            w.setVisible(not practica)
+        self.caja_practica.setVisible(practica)
+        self.lbl_vacio.setVisible(False)
+        if not practica:
+            self.actualizar()
+
+    def actualizar(self):
+        self.discos = listar_discos()
+        visibles = [d for d in self.discos if not d["loop"]]
+        self.tabla.setRowCount(len(visibles))
+        self.filas = visibles
+        for i, d in enumerate(visibles):
+            marca = " ".join(x for x in (d["marca"], d["modelo"]) if x
+                             and x.upper() != "ATA") or "—"
+            valores = [d["ruta"], tamano_humano(d["tamano"]), marca,
+                       d["serie"] or "—", d["conexion"] or "—"]
+            if d["sistema"]:
+                estado, color = "SISTEMA PeritoMX — no seleccionable", GRIS
+            elif d["montados"]:
+                estado, color = "Montado: desmóntelo antes de adquirir", ORO
+            elif d["ro"]:
+                estado, color = "🔒 Solo lectura (bloqueador detectado)", VERDE
+            else:
+                estado, color = "⚠ Escritura permitida", ROJO
+            valores.append(estado)
+            for j, v in enumerate(valores):
+                it = QTableWidgetItem(v)
+                if j == 5:
+                    it.setForeground(QColor(color))
+                if d["sistema"]:
+                    it.setFlags(Qt.NoItemFlags)
+                    it.setForeground(QColor(GRIS))
+                self.tabla.setItem(i, j, it)
+        seleccionables = [d for d in visibles if not d["sistema"]]
+        self.lbl_vacio.setVisible(not seleccionables)
+        self.lbl_estado.setText("")
+        self.completeChanged.emit()
+
+    def seleccionado(self):
+        if self.field("practica"):
+            return None
+        filas = self.tabla.selectionModel().selectedRows()
+        if not filas:
+            return None
+        d = self.filas[filas[0].row()]
+        return None if d["sistema"] else d
+
+    def al_seleccionar(self):
+        d = self.seleccionado()
+        if d is None:
+            self.lbl_estado.setText("")
+        elif d["ro"]:
+            self.lbl_estado.setText(
+                f"<span style='color:{VERDE}'><b>{d['ruta']}</b> está en solo "
+                "lectura: el bloqueador de escritura funciona.</span>")
+        else:
+            self.lbl_estado.setText(
+                f"<span style='color:{ROJO}'><b>{d['ruta']} permite escritura.</b> "
+                "No se detecta bloqueador físico. Revise la conexión del bloqueador. "
+                "Si continúa, quedará asentado en la constancia.</span>")
+        self.completeChanged.emit()
+
+    def elegir_archivo(self):
+        r, _ = QFileDialog.getOpenFileName(self, "Archivo de práctica",
+                                           os.path.expanduser("~"))
+        if r:
+            self.txt_archivo.setText(r)
+            self.completeChanged.emit()
+
+    def crear_archivo(self):
+        carpeta = os.path.expanduser("~/practica")
+        os.makedirs(carpeta, exist_ok=True)
+        ruta = os.path.join(carpeta, "evidencia_practica.img")
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            with open(ruta, "wb") as f:
+                for _ in range(100):
+                    f.write(os.urandom(1024 * 1024))
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.txt_archivo.setText(ruta)
+        self.completeChanged.emit()
+
+    def isComplete(self):
+        if self.field("practica"):
+            return os.path.isfile(self.txt_archivo.text())
+        return self.seleccionado() is not None
+
+    def validatePage(self):
+        a = self.asistente
+        if self.field("practica"):
+            ruta = self.txt_archivo.text()
+            a.indicio = {
+                "ruta": ruta, "nombre": os.path.basename(ruta),
+                "tamano": os.path.getsize(ruta), "modelo": "Archivo de práctica",
+                "serie": "—", "marca": "", "conexion": "ARCHIVO", "ro": False,
+                "ro_inicial": False, "ro_final": False, "setro": False,
+                "particiones": [],
+            }
+            a.identificacion = (
+                f"MODO PRÁCTICA — archivo usado como indicio\n{ruta}\n"
+                f"Tamaño: {bytes_texto(a.indicio['tamano'])}\n")
+            return True
+
+        d = dict(self.seleccionado())
+        if d["montados"]:
+            QMessageBox.warning(self, NOMBRE_APP,
+                                f"{d['ruta']} tiene particiones montadas:\n"
+                                + "\n".join(d["montados"]) +
+                                "\n\nDesmóntelas (sin escribir en ellas) y pulse "
+                                "Actualizar lista.")
+            return False
+        if d["tamano"] <= 0:
+            QMessageBox.warning(self, NOMBRE_APP,
+                                f"{d['ruta']} reporta capacidad 0: no hay medio "
+                                "insertado o el dispositivo no responde.")
+            return False
+        d["ro_inicial"] = d["ro"]
+        d["setro"] = False
+        if not d["ro"] and not self.chk_setro.isChecked():
+            r = QMessageBox.question(
+                self, NOMBRE_APP,
+                f"{d['ruta']} PERMITE ESCRITURA y no activó la protección por "
+                "software.\n\n¿Seguro que desea continuar sin ninguna protección "
+                "contra escritura? Quedará asentado en la constancia.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if r != QMessageBox.Yes:
+                return False
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            if self.chk_setro.isChecked():
+                for disp in [d["ruta"]] + d["particiones"]:
+                    ejecutar_sudo(["blockdev", "--setro", disp], a.clave)
+                d["setro"] = True
+            d["ro_final"] = estado_ro(d["ruta"])
+            a.indicio = d
+            a.identificacion = self.identificar(d, a.clave)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        if d["setro"] and not d["ro_final"]:
+            QMessageBox.warning(self, NOMBRE_APP,
+                                "No se pudo activar la protección por software "
+                                "(blockdev --setro). Revise el bloqueador físico.")
+            return False
+        return True
+
+    @staticmethod
+    def identificar(d, clave):
+        """Identificación del dispositivo (solo órdenes de lectura)."""
+        partes = []
+        ordenes = [
+            (["lsblk", "-b", "-o", "NAME,SIZE,MODEL,SERIAL,VENDOR,TRAN,RO,RM,"
+              "TYPE,FSTYPE,LABEL,UUID", d["ruta"]], False),
+            (["blockdev", "--getsize64", "--getss", "--getpbsz", "--getro",
+              d["ruta"]], True),
+            (["udevadm", "info", "--query=property", "--name=" + d["ruta"]], False),
+            (["hdparm", "-I", d["ruta"]], True),
+            (["hdparm", "-N", d["ruta"]], True),
+            (["smartctl", "-i", d["ruta"]], True),
+        ]
+        for cmd, root in ordenes:
+            if root:
+                rc, out, err = ejecutar_sudo(cmd, clave, timeout=30)
+            else:
+                rc, out, err = ejecutar(cmd, timeout=30)
+            partes.append(f"$ {' '.join(cmd)}\n{out}{err}"
+                          + ("" if rc == 0 else f"[código de salida {rc}]\n"))
+        return "\n".join(partes)
+
+
+# ───────────────────────── página 4: destino ─────────────────────────
+
+class PaginaDestino(Pagina):
+    def __init__(self):
+        super().__init__("3. Destino y opciones",
+                         "Dónde se guardará la imagen forense y cómo se verificará.")
+        fila = QHBoxLayout()
+        self.txt_carpeta = QLineEdit()
+        self.txt_carpeta.setPlaceholderText("Carpeta en el disco de destino")
+        self.txt_carpeta.textChanged.connect(self.revisar)
+        b = QPushButton(QIcon.fromTheme("folder-open"), "Elegir carpeta…")
+        b.clicked.connect(self.elegir)
+        fila.addWidget(self.txt_carpeta, 1)
+        fila.addWidget(b)
+        g = QGroupBox("Carpeta de destino")
+        lg = QVBoxLayout(g)
+        lg.addLayout(fila)
+        self.lbl_info = QLabel()
+        self.lbl_info.setWordWrap(True)
+        lg.addWidget(self.lbl_info)
+        self.lay.addWidget(g)
+
+        g2 = QGroupBox("Imagen")
+        f2 = QFormLayout(g2)
+        self.txt_nombre = QLineEdit()
+        self.txt_nombre.textChanged.connect(self.completeChanged)
+        f2.addRow("Nombre de la imagen", self.txt_nombre)
+        self.cmb_frag = QComboBox()
+        self.cmb_frag.addItem("Un solo archivo (.dd)", None)
+        self.cmb_frag.addItem("Fragmentos de 2 GB (.000, .001…)", "2G")
+        self.cmb_frag.addItem("Fragmentos de 4 GB (.000, .001…)", "4000M")
+        f2.addRow("Formato", self.cmb_frag)
+        self.lay.addWidget(g2)
+
+        g3 = QGroupBox("Hash y verificación")
+        l3 = QVBoxLayout(g3)
+        self.chk_sha256 = QCheckBox("SHA-256 (hash principal, obligatorio)")
+        self.chk_sha256.setChecked(True)
+        self.chk_sha256.setEnabled(False)
+        self.chk_md5 = QCheckBox("MD5 (complementario)")
+        self.chk_md5.setChecked(True)
+        self.chk_sha512 = QCheckBox("SHA-512")
+        self.chk_segundo = QCheckBox(
+            "Verificar con un segundo método independiente (otra herramienta)")
+        self.chk_segundo.setToolTip("Recalcula el SHA-256 de la imagen sin usar dc3dd")
+        self.chk_segundo.setChecked(True)
+        for c in (self.chk_sha256, self.chk_md5, self.chk_sha512, self.chk_segundo):
+            l3.addWidget(c)
+        self.lay.addWidget(g3)
+        self.lay.addStretch(1)
+        self.valido = False
+        self.fs = None
+
+    def initializePage(self):
+        a = self.asistente
+        self.txt_nombre.setText(limpiar_nombre(
+            f"{a.caso['caso']}_IND-{a.caso['indicio']}"))
+        if a.indicio_es_archivo and not self.txt_carpeta.text():
+            self.txt_carpeta.setText(os.path.expanduser("~/practica"))
+        self.revisar()
+
+    def elegir(self):
+        r = QFileDialog.getExistingDirectory(self, "Carpeta de destino",
+                                             self.txt_carpeta.text() or "/media")
+        if r:
+            self.txt_carpeta.setText(r)
+
+    def revisar(self):
+        a = self.asistente
+        self.valido = False
+        carpeta = self.txt_carpeta.text().strip()
+        if not carpeta:
+            self.lbl_info.setText("")
+        elif not os.path.isdir(carpeta):
+            self.lbl_info.setText(f"<span style='color:{ROJO}'>La carpeta no existe.</span>")
+        elif not os.access(carpeta, os.W_OK):
+            self.lbl_info.setText(f"<span style='color:{ROJO}'>No tiene permiso de "
+                                  "escritura en esa carpeta.</span>")
+        elif a is not None and a.indicio:
+            disp, fs, libre, discos = info_destino(carpeta)
+            self.fs = fs
+            necesario = a.indicio["tamano"] + 200 * 1024 * 1024
+            msgs = [f"Dispositivo: <b>{disp}</b> · sistema de archivos <b>{fs}</b> · "
+                    f"libre <b>{tamano_humano(libre)}</b> · indicio "
+                    f"<b>{tamano_humano(a.indicio['tamano'])}</b>"]
+            ok = True
+            if not a.indicio_es_archivo and a.indicio["ruta"] in discos:
+                msgs.append(f"<span style='color:{ROJO}'><b>Esta carpeta está EN EL "
+                            "MISMO DISCO DE EVIDENCIA.</b> Elija otro destino.</span>")
+                ok = False
+            if libre < necesario:
+                msgs.append(f"<span style='color:{ROJO}'><b>Espacio insuficiente.</b> "
+                            f"Se necesitan al menos {tamano_humano(necesario)}.</span>")
+                ok = False
+            if fs in ("vfat", "msdos", "fat", "fat32"):
+                msgs.append(f"<span style='color:{ORO}'>FAT32 no admite archivos de "
+                            "más de 4 GB: se usarán fragmentos de 2 GB.</span>")
+                self.cmb_frag.setCurrentIndex(1)
+                self.cmb_frag.model().item(0).setEnabled(False)
+            else:
+                self.cmb_frag.model().item(0).setEnabled(True)
+            if ok and not a.indicio_es_archivo and discos & discos_del_sistema():
+                msgs.append(f"<span style='color:{ORO}'>Destino en el disco del sistema. "
+                            "Se recomienda un disco de destino externo, preparado "
+                            "para el caso.</span>")
+            if ok:
+                msgs.append(f"<span style='color:{VERDE}'>✔ Destino válido.</span>")
+            self.lbl_info.setText("<br>".join(msgs))
+            self.valido = ok
+        self.completeChanged.emit()
+
+    def isComplete(self):
+        return self.valido and bool(self.txt_nombre.text().strip())
+
+    def validatePage(self):
+        a = self.asistente
+        nombre = limpiar_nombre(self.txt_nombre.text())
+        marca = ahora().strftime("%Y%m%d-%H%M%S")
+        carpeta = os.path.join(self.txt_carpeta.text().strip(), f"{nombre}_{marca}")
+        hashes = ["sha256"] + (["md5"] if self.chk_md5.isChecked() else []) \
+            + (["sha512"] if self.chk_sha512.isChecked() else [])
+        a.opciones = {
+            "carpeta": carpeta, "nombre": nombre,
+            "fragmento": self.cmb_frag.currentData(),
+            "hashes": hashes, "segundo": self.chk_segundo.isChecked(),
+            "fs_destino": self.fs,
+        }
+        return True
+
+
+# ───────────────────────── página 5: confirmación ─────────────────────────
+
+class PaginaConfirmar(Pagina):
+    def __init__(self):
+        super().__init__("4. Confirmación",
+                         "Revise los datos. Después de este paso inicia la copia.")
+        self.resumen = QTextBrowser()
+        self.lay.addWidget(self.resumen, 1)
+        self.lbl_conf = QLabel()
+        self.lbl_conf.setWordWrap(True)
+        self.txt_conf = QLineEdit()
+        self.txt_conf.textChanged.connect(self.completeChanged)
+        self.lay.addWidget(self.lbl_conf)
+        self.lay.addWidget(self.txt_conf)
+        self.setCommitPage(True)
+        self.setButtonText(QWizard.CommitButton, "Iniciar adquisición")
+
+    def initializePage(self):
+        a = self.asistente
+        i, o, c = a.indicio, a.opciones, a.caso
+        proteccion = ("Archivo de práctica" if a.indicio_es_archivo else
+                      ("🔒 Solo lectura" + (" (bloqueador físico)" if i["ro_inicial"]
+                                           else " (por software)"))
+                      if i["ro_final"] else "⚠ SIN protección contra escritura")
+        filas = [
+            ("Carpeta de investigación", c["caso"]),
+            ("Indicio", f"{c['indicio']} — {c['descripcion']}"),
+            ("Perito", f"{c['perito']} · cédula {c['cedula']} · tel. {c['telefono']}"),
+            ("<b>ORIGEN (evidencia)</b>", f"<b>{i['ruta']}</b> · {tamano_humano(i['tamano'])}"
+             f" · {i['marca']} {i['modelo']} · serie {i['serie'] or '—'}"),
+            ("Protección", proteccion),
+            ("<b>DESTINO</b>", f"<b>{o['carpeta']}</b>"),
+            ("Formato", "un solo archivo .dd" if not o["fragmento"]
+             else f"fragmentos de {o['fragmento']}"),
+            ("Hash", ", ".join(h.upper() for h in o["hashes"])
+             + (" + segundo método" if o["segundo"] else "")),
+        ]
+        self.resumen.setHtml(
+            "<table cellpadding='5'>" + "".join(
+                f"<tr><td style='color:{GRIS}'>{k}</td><td>{html.escape(v) if '<' not in v else v}</td></tr>"
+                for k, v in filas) + "</table>")
+        self.txt_conf.clear()
+        self.clave_conf = "PRACTICA" if a.indicio_es_archivo else i["nombre"]
+        self.lbl_conf.setText(
+            f"Para confirmar que <b>{html.escape(i['ruta'])}</b> es el indicio "
+            f"correcto, escriba <b>{self.clave_conf}</b>:")
+
+    def isComplete(self):
+        return self.txt_conf.text().strip() == self.clave_conf
+
+
+# ───────────────────────── segundo método (hilo) ─────────────────────────
+
+class HiloHash(QThread):
+    progreso = pyqtSignal(int)
+    listo = pyqtSignal(str, str)
+
+    def __init__(self, archivos):
+        super().__init__()
+        self.archivos = archivos
+        self.cancelar = False
+
+    def run(self):
+        try:
+            total = sum(os.path.getsize(f) for f in self.archivos) or 1
+            h = hashlib.sha256()
+            hecho = 0
+            for ruta in self.archivos:
+                with open(ruta, "rb") as f:
+                    while not self.cancelar:
+                        b = f.read(8 * 1024 * 1024)
+                        if not b:
+                            break
+                        h.update(b)
+                        hecho += len(b)
+                        self.progreso.emit(int(hecho * 100 / total))
+            self.listo.emit(h.hexdigest(), "")
+        except OSError as e:
+            self.listo.emit("", str(e))
+
+
+# ───────────────────────── página 6: adquisición ─────────────────────────
+
+class PaginaAdquisicion(Pagina):
+    def __init__(self):
+        super().__init__("5. Adquisición",
+                         "No desconecte los discos ni apague el equipo.")
+        self.lbl_fase = QLabel()
+        self.lbl_fase.setStyleSheet("font-size:12pt;font-weight:600")
+        self.barra = QProgressBar()
+        self.barra.setMinimumHeight(26)
+        self.lbl_vel = QLabel()
+        self.salida = QPlainTextEdit()
+        self.salida.setReadOnly(True)
+        self.salida.setFont(QFont("monospace", 9))
+        self.btn_cancelar = QPushButton(QIcon.fromTheme("process-stop"),
+                                        "Detener adquisición")
+        self.btn_cancelar.clicked.connect(self.cancelar)
+        self.lay.addWidget(self.lbl_fase)
+        self.lay.addWidget(self.barra)
+        self.lay.addWidget(self.lbl_vel)
+        self.lay.addWidget(self.salida, 1)
+        fila = QHBoxLayout()
+        fila.addStretch(1)
+        fila.addWidget(self.btn_cancelar)
+        self.lay.addLayout(fila)
+        self.terminado = False
+        self.proc = None
+        self.hilo = None
+
+    def isComplete(self):
+        return self.terminado
+
+    def fase(self, texto):
+        self.lbl_fase.setText(texto)
+        self.barra.setValue(0)
+        self.lbl_vel.setText("")
+
+    def escribir(self, t):
+        self.salida.appendPlainText(t)
+
+    def initializePage(self):
+        a = self.asistente
+        a.resultado = {"estado": "en curso"}
+        self.terminado = False
+        self.cancelado = False
+        o = a.opciones
+        try:
+            os.makedirs(o["carpeta"], exist_ok=False)
+        except OSError as e:
+            self.fallar(f"No se pudo crear la carpeta de destino: {e}")
+            return
+        base = os.path.join(o["carpeta"], o["nombre"])
+        if o["fragmento"]:
+            salida = [f"hofs={base}.000", f"ofsz={o['fragmento']}"]
+        else:
+            salida = [f"hof={base}.dd"]
+        cmd = (["dc3dd", f"if={a.indicio['ruta']}"] + salida
+               + [f"hash={h}" for h in o["hashes"]]
+               + [f"log={o['carpeta']}/dc3dd.log",
+                  f"hlog={o['carpeta']}/hashes.log"])
+        a.resultado["comando"] = " ".join(cmd)
+        a.resultado["inicio"] = ahora()
+        self.fase("Copiando el indicio y calculando hashes…")
+        self.escribir(f"$ {' '.join(cmd)}\n")
+        self.proc = QProcess(self)
+        self.proc.setProcessChannelMode(QProcess.MergedChannels)
+        self.proc.readyRead.connect(self.leer)
+        self.proc.finished.connect(self.dc3dd_termino)
+        self.buffer = ""
+        self.etapa = "copied"
+        if a.indicio_es_archivo:
+            self.proc.start(cmd[0], cmd[1:])
+        else:
+            self.proc.start("sudo", ["-S", "-k", "-p", ""] + cmd)
+            self.proc.write((a.clave + "\n").encode())
+        self.proc.closeWriteChannel()
+
+    def leer(self):
+        self.buffer += bytes(self.proc.readAll()).decode("utf-8", "replace")
+        partes = re.split(r"[\r\n]", self.buffer)
+        self.buffer = partes.pop()
+        for p in partes:
+            m = re.search(r"(\d+) bytes .*?\) (copied|hashed) \(\s*(\d+)%\s*\),\s*"
+                          r"([\d.]+) s,\s*([\d.]+ \S+/s)", p)
+            if m:
+                bytes_, tipo, pct, seg, vel = m.groups()
+                if tipo != self.etapa:
+                    self.etapa = tipo
+                    self.fase("Verificando la copia (releyendo la imagen)…")
+                self.barra.setValue(int(pct))
+                total = self.asistente.indicio["tamano"]
+                txt = f"{tamano_humano(int(bytes_))} de {tamano_humano(total)} · {vel}"
+                try:
+                    rate = int(bytes_) / max(float(seg), 0.001)
+                    faltan = (total - int(bytes_)) / rate if rate else 0
+                    if 0 < faltan < 360000:
+                        h_, m_, s_ = int(faltan // 3600), int(faltan % 3600 // 60), int(faltan % 60)
+                        txt += " · faltan aprox. " + (f"{h_} h {m_} min" if h_ else
+                                                       f"{m_} min {s_} s" if m_ else f"{s_} s")
+                except (ValueError, ZeroDivisionError):
+                    pass
+                self.lbl_vel.setText(txt)
+            elif p.strip():
+                self.escribir(p.rstrip())
+
+    def cancelar(self):
+        if QMessageBox.question(
+                self, NOMBRE_APP, "¿Detener la adquisición? La imagen quedará "
+                "incompleta y se asentará como CANCELADA.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self.cancelado = True
+        if self.proc and self.proc.state() != QProcess.NotRunning:
+            self.proc.terminate()
+        if self.hilo and self.hilo.isRunning():
+            self.hilo.cancelar = True
+
+    def dc3dd_termino(self, codigo, _estado):
+        a = self.asistente
+        if self.buffer.strip():
+            self.escribir(self.buffer.strip())
+        a.resultado["fin_copia"] = ahora()
+        a.resultado["codigo_dc3dd"] = codigo
+        log = os.path.join(a.opciones["carpeta"], "dc3dd.log")
+        try:
+            with open(log, errors="replace") as f:
+                texto = f.read()
+        except OSError:
+            texto = ""
+        a.resultado.update(analizar_log(texto))
+        a.resultado["imagenes"] = sorted(
+            glob.glob(os.path.join(a.opciones["carpeta"], a.opciones["nombre"] + ".*")))
+        if a.resultado["imagenes"]:
+            # la imagen y las bitácoras quedan de solo lectura
+            protegidos = a.resultado["imagenes"] + [
+                log, os.path.join(a.opciones["carpeta"], "hashes.log")]
+            if a.indicio_es_archivo:
+                for f in protegidos:
+                    try:
+                        os.chmod(f, 0o444)
+                    except OSError:
+                        pass
+            else:
+                ejecutar_sudo(["chmod", "0444"] + protegidos, a.clave)
+        if self.cancelado:
+            a.resultado["estado"] = "CANCELADA"
+            self.finalizar()
+        elif codigo != 0 or not a.resultado.get("hash_entrada"):
+            a.resultado["estado"] = "ERROR"
+            self.finalizar()
+        elif a.opciones["segundo"] and a.resultado["imagenes"]:
+            self.fase("Segundo método: recalculando SHA-256 de la imagen…")
+            self.hilo = HiloHash(a.resultado["imagenes"])
+            self.hilo.progreso.connect(self.barra.setValue)
+            self.hilo.listo.connect(self.segundo_listo)
+            self.hilo.start()
+        else:
+            self.finalizar()
+
+    def segundo_listo(self, digest, error):
+        r = self.asistente.resultado
+        r["segundo_sha256"] = digest
+        r["segundo_error"] = error
+        if self.cancelado:
+            r["estado"] = "CANCELADA"
+        self.finalizar()
+
+    def fallar(self, msg):
+        self.asistente.resultado = {"estado": "ERROR", "error": msg,
+                                    "inicio": ahora(), "imagenes": []}
+        self.escribir(msg)
+        self.finalizar(constancia=False)
+
+    def finalizar(self, constancia=True):
+        a = self.asistente
+        r = a.resultado
+        r["fin"] = ahora()
+        if r.get("estado") == "en curso":
+            sha_e = r.get("hash_entrada", {}).get("sha256")
+            ok = r.get("verificado") and sha_e
+            if r.get("segundo_sha256") is not None and a.opciones["segundo"]:
+                ok = ok and r["segundo_sha256"] == sha_e
+            r["estado"] = "VERIFICADA" if ok else "NO COINCIDE"
+        if constancia:
+            self.fase("Generando la constancia de adquisición…")
+            try:
+                generar_documentos(a)
+            except OSError as e:
+                self.escribir(f"No se pudo escribir la constancia: {e}")
+        self.lbl_fase.setText(f"Proceso terminado: {r['estado']}")
+        self.barra.setValue(100)
+        self.btn_cancelar.setEnabled(False)
+        self.terminado = True
+        self.completeChanged.emit()
+        QTimer.singleShot(300, a.next)
+
+
+def analizar_log(texto):
+    """Extrae sectores, sectores dañados y hashes de la bitácora de dc3dd."""
+    r = {"log": texto, "hash_entrada": {}, "hash_salida": {}, "verificado": False}
+    partes = re.split(r"output results for", texto, maxsplit=1)
+    entrada = partes[0]
+    salida = partes[1] if len(partes) > 1 else ""
+    for hx, alg in re.findall(r"^\s*([0-9a-f]{32,128}) \((\w+)\)", entrada, re.M):
+        r["hash_entrada"][alg] = hx
+    oks = re.findall(r"^\s*\[(ok|MISMATCH)\] ([0-9a-f]{32,128}) \((\w+)\)", salida, re.M)
+    for est, hx, alg in oks:
+        r["hash_salida"][alg] = (hx, est)
+    r["verificado"] = bool(oks) and all(e == "ok" for e, _, _ in oks)
+    m = re.search(r"(\d+) sectors in", entrada)
+    r["sectores_entrada"] = int(m.group(1)) if m else None
+    m = re.search(r"(\d+) sectors out", salida)
+    r["sectores_salida"] = int(m.group(1)) if m else None
+    m = re.search(r"(\d+) bad sectors replaced", entrada)
+    r["sectores_danados"] = int(m.group(1)) if m else 0
+    m = re.search(r"sector size: (\d+)", texto)
+    r["tam_sector"] = int(m.group(1)) if m else 512
+    return r
+
+
+# ───────────────────────── constancia y archivos ─────────────────────────
+
+def sha256_archivo(ruta):
+    h = hashlib.sha256()
+    with open(ruta, "rb") as f:
+        for b in iter(lambda: f.read(8 * 1024 * 1024), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def generar_documentos(a):
+    o, i, c, r = a.opciones, a.indicio, a.caso, a.resultado
+    carpeta = o["carpeta"]
+    zona, sinc = info_reloj()
+    sistema = {
+        "aplicacion": f"{NOMBRE_APP} {VERSION_APP} — {DESCRIPCION_APP}",
+        "dc3dd": version_dc3dd(),
+        "sistema_operativo": version_sistema(),
+        "kernel": platform.release(),
+        "equipo": socket.gethostname(),
+        "usuario": getpass.getuser(),
+        "zona_horaria": zona,
+        "reloj_sincronizado": sinc,
+        "python": platform.python_version(),
+    }
+    with open(os.path.join(carpeta, "identificacion_dispositivo.txt"), "w") as f:
+        f.write(a.identificacion)
+
+    datos = {
+        "practica": a.indicio_es_archivo,
+        "caso": c,
+        "indicio": {k: v for k, v in i.items() if k not in ("montados",)},
+        "opciones": o,
+        "sistema": sistema,
+        "resultado": {k: (v.isoformat() if isinstance(v, datetime.datetime) else v)
+                      for k, v in r.items() if k != "log"},
+    }
+    with open(os.path.join(carpeta, "datos_adquisicion.json"), "w") as f:
+        json.dump(datos, f, ensure_ascii=False, indent=2)
+
+    with open(os.path.join(carpeta, "constancia_adquisicion.html"), "w") as f:
+        f.write(constancia_html(a, sistema))
+
+    # SHA256SUMS de todo lo generado (imagen incluida)
+    lineas = []
+    for nombre in sorted(os.listdir(carpeta)):
+        ruta = os.path.join(carpeta, nombre)
+        if nombre == "SHA256SUMS" or not os.path.isfile(ruta):
+            continue
+        if ruta in r.get("imagenes", []) and r.get("segundo_sha256") \
+                and len(r["imagenes"]) == 1:
+            dig = r["segundo_sha256"]
+        else:
+            dig = sha256_archivo(ruta)
+        lineas.append(f"{dig}  {nombre}")
+    with open(os.path.join(carpeta, "SHA256SUMS"), "w") as f:
+        f.write("\n".join(lineas) + "\n")
+    r["sha256_constancia"] = sha256_archivo(
+        os.path.join(carpeta, "constancia_adquisicion.html"))
+
+
+def constancia_html(a, s):
+    o, i, c, r = a.opciones, a.indicio, a.caso, a.resultado
+    e = html.escape
+    practica = a.indicio_es_archivo
+    estado = r.get("estado", "—")
+    color = {"VERIFICADA": VERDE}.get(estado, ROJO)
+    he, hs = r.get("hash_entrada", {}), r.get("hash_salida", {})
+
+    def fila(k, v, crudo=False):
+        return f"<tr><th>{e(k)}</th><td>{v if crudo else e(str(v))}</td></tr>"
+
+    hashes = "".join(
+        f"<tr><td>{alg.upper()}</td><td class='h'>{he.get(alg, '—')}</td>"
+        f"<td class='h'>{hs.get(alg, ('—', ''))[0]}</td>"
+        f"<td>{'✔ coincide' if hs.get(alg, ('', ''))[1] == 'ok' else '✘ NO coincide'}</td></tr>"
+        for alg in o["hashes"])
+    segundo = ""
+    if o["segundo"]:
+        sd = r.get("segundo_sha256") or ""
+        coincide = sd and sd == he.get("sha256")
+        segundo = (f"<p><b>Segundo método independiente:</b> SHA-256 recalculado "
+                   f"sobre la imagen con hashlib/OpenSSL (Python {s['python']}), "
+                   f"herramienta distinta de dc3dd:<br><span class='h'>{e(sd) or '—'}</span> "
+                   f"— <b style='color:{VERDE if coincide else ROJO}'>"
+                   f"{'coincide con el hash del indicio' if coincide else 'NO coincide'}</b></p>")
+    if i.get("ro_inicial"):
+        proteccion = "Solo lectura detectada desde la conexión (bloqueador físico)."
+    elif i.get("setro") and i.get("ro_final"):
+        proteccion = ("No se detectó bloqueador físico; se activó protección por "
+                      "software (blockdev --setro) antes de leer el dispositivo.")
+    elif practica:
+        proteccion = "No aplica (archivo de práctica)."
+    else:
+        proteccion = "SIN protección contra escritura detectada al momento de la adquisición."
+    if i.get("setro") and i.get("ro_inicial"):
+        proteccion += " Además se activó protección por software (blockdev --setro)."
+    imagenes = "<br>".join(e(os.path.basename(x)) for x in r.get("imagenes", [])) or "—"
+    sello = ("<div class='practica'>PRÁCTICA — NO VÁLIDA COMO EVIDENCIA</div>"
+             if practica else "")
+    reloj = ("sincronizado por internet (NTP)" if s["reloj_sincronizado"]
+             else "<b style='color:#CE1126'>NO sincronizado</b>")
+    danados = r.get("sectores_danados") or 0
+
+    return f"""<!DOCTYPE html>
+<html lang="es-MX"><head><meta charset="utf-8">
+<title>Constancia de adquisición — {e(c['caso'])} — indicio {e(c['indicio'])}</title>
+<style>
+body{{font:11pt/1.5 "Noto Sans",Arial,sans-serif;max-width:860px;margin:24px auto;color:#111;padding:0 16px}}
+.franja{{height:6px;background:linear-gradient(90deg,#168B50 0 33%,#f4f4f4 33% 66%,#CE1126 66%)}}
+h1{{font-size:17pt;margin:12px 0 2px}} h2{{font-size:12pt;border-bottom:1px solid #999;margin-top:22px;padding-bottom:3px}}
+.sub{{color:#555;margin:0 0 6px}}
+table{{border-collapse:collapse;width:100%;margin:6px 0}}
+th,td{{border:1px solid #bbb;padding:5px 8px;text-align:left;vertical-align:top;font-size:10pt}}
+th{{background:#f1f1f1;width:32%}}
+.h{{font-family:"DejaVu Sans Mono",monospace;font-size:8.5pt;word-break:break-all}}
+.estado{{font-size:15pt;font-weight:700;color:{color};border:2px solid {color};padding:8px 12px;display:inline-block;margin:8px 0}}
+.practica{{font-size:16pt;font-weight:800;color:#CE1126;border:3px dashed #CE1126;padding:8px;text-align:center;margin:10px 0}}
+.firmas{{display:flex;gap:40px;margin-top:50px}} .firmas div{{flex:1;border-top:1px solid #000;padding-top:6px;text-align:center;font-size:10pt}}
+.nota{{font-size:9pt;color:#555}}
+pre{{font-size:8pt;background:#f6f6f6;padding:8px;white-space:pre-wrap;border:1px solid #ddd}}
+@media print{{body{{margin:0}} .noimprimir{{display:none}}}}
+</style></head><body>
+<div class="franja"></div>
+<h1>Constancia de adquisición de evidencia digital</h1>
+<p class="sub">PeritoMX Versión Azteca · {e(s['aplicacion'])}</p>
+{sello}
+<div class="estado">Adquisición {e(estado)}</div>
+
+<h2>1. Datos del caso</h2>
+<table>
+{fila('Carpeta de investigación / caso', c['caso'])}
+{fila('Número de indicio', c['indicio'])}
+{fila('Descripción del indicio', c['descripcion'])}
+{fila('Autoridad solicitante / oficio', c['autoridad'] or '—')}
+{fila('Lugar de la adquisición', c['lugar'] or '—')}
+{fila('Perito', c['perito'])}
+{fila('Cédula profesional', c['cedula'] or '—')}
+{fila('Teléfono de contacto del perito', c.get('telefono') or '—')}
+</table>
+
+<h2>2. Identificación del dispositivo (indicio)</h2>
+<table>
+{fila('Dispositivo', i['ruta'])}
+{fila('Marca / modelo', (i.get('marca', '') + ' ' + i.get('modelo', '')).strip() or '—')}
+{fila('Número de serie', i.get('serie') or '—')}
+{fila('Conexión', i.get('conexion') or '—')}
+{fila('Capacidad', f"{bytes_texto(i['tamano'])} ({tamano_humano(i['tamano'])})")}
+{fila('Sectores leídos', f"{r.get('sectores_entrada') or '—'} de {r.get('tam_sector', 512)} bytes")}
+{fila('Protección contra escritura', proteccion)}
+</table>
+<p class="nota">La salida completa de lsblk, blockdev, udevadm, hdparm (incluida la
+revisión de áreas ocultas HPA) y smartctl está en <i>identificacion_dispositivo.txt</i>.</p>
+
+<h2>3. Procedimiento</h2>
+<table>
+{fila('Herramienta', f"Tezcatl {VERSION_APP} (Comunidad PeritoMX) · motor dc3dd {s['dc3dd']}")}
+{fila('Orden ejecutada', f"<span class='h'>{e(r.get('comando', '—'))}</span>", True)}
+{fila('Inicio', fecha_texto(r['inicio']))}
+{fila('Término', fecha_texto(r['fin']))}
+{fila('Reloj del equipo', f"zona horaria {e(s['zona_horaria'])}, {reloj}", True)}
+{fila('Sistema', f"{s['sistema_operativo']} · Linux {s['kernel']} · equipo {s['equipo']} · usuario {s['usuario']}")}
+{fila('Destino', o['carpeta'])}
+{fila('Archivo(s) de imagen', imagenes, True)}
+{fila('Sectores escritos', r.get('sectores_salida') or '—')}
+{fila('Sectores ilegibles (rellenados con ceros)', danados)}
+</table>
+
+<h2>4. Resultados de integridad</h2>
+<table>
+<tr><th style="width:10%">Algoritmo</th><th>Hash del indicio (origen)</th><th>Hash de la imagen (copia)</th><th style="width:14%">Resultado</th></tr>
+{hashes}
+</table>
+{segundo}
+<p>El hash principal es <b>SHA-256</b>; MD5 se registra solo como complemento.
+La imagen y las bitácoras de dc3dd quedaron con permisos de solo lectura. Los hashes
+SHA-256 de todos los archivos generados están en <i>SHA256SUMS</i>.</p>
+
+<h2>5. Observaciones</h2>
+<p>{e(c['observaciones']) or '—'}</p>
+{'<p><b>Advertencia:</b> se reemplazaron ' + str(danados) + ' sectores ilegibles por ceros; ver dc3dd.log.</p>' if danados else ''}
+{'<p><b>Error:</b> ' + e(r.get('error', '')) + '</p>' if r.get('error') else ''}
+
+<div class="firmas"><div>{e(c['perito'])}<br>Perito{(' · Cédula ' + e(c['cedula'])) if c['cedula'] else ''}<br>Tel. {e(c.get('telefono') or '—')}<br>Firma</div>
+<div>Nombre, cargo y firma<br>de quien recibe / testigo</div></div>
+
+<h2>Bitácora de dc3dd</h2>
+<pre>{e(r.get('log', ''))}</pre>
+<p class="nota">Documento generado automáticamente el {e(fecha_texto(r['fin']))}. Es un apoyo
+técnico: no sustituye el Registro de Cadena de Custodia (RCC) ni los formatos oficiales
+de la Guía Nacional de Cadena de Custodia (Anexo 11, Evidencia Digital).</p>
+</body></html>"""
+
+
+# ───────────────────────── página 7: resultado ─────────────────────────
+
+class PaginaResultado(Pagina):
+    def __init__(self):
+        super().__init__("6. Resultado", "Resumen de la adquisición.")
+        self.lbl_estado = QLabel()
+        self.lbl_estado.setAlignment(Qt.AlignCenter)
+        self.lbl_estado.setWordWrap(True)
+        self.detalle = QTextBrowser()
+        self.lay.addWidget(self.lbl_estado)
+        self.lay.addWidget(self.detalle, 1)
+        fila = QHBoxLayout()
+        self.btn_const = QPushButton(QIcon.fromTheme("document-print"),
+                                     "Abrir constancia (imprimir / PDF)")
+        self.btn_const.clicked.connect(lambda: self.abrir("constancia_adquisicion.html"))
+        self.btn_carpeta = QPushButton(QIcon.fromTheme("folder-open"), "Abrir carpeta")
+        self.btn_carpeta.clicked.connect(lambda: self.abrir(""))
+        self.btn_nuevo = QPushButton(QIcon.fromTheme("document-new"), "Iniciar nuevo caso")
+        self.btn_nuevo.clicked.connect(lambda: self.asistente.nuevo_caso())
+        fila.addWidget(self.btn_const)
+        fila.addWidget(self.btn_carpeta)
+        fila.addStretch(1)
+        fila.addWidget(self.btn_nuevo)
+        self.lay.addLayout(fila)
+
+    def abrir(self, nombre):
+        ruta = os.path.join(self.asistente.opciones["carpeta"], nombre)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(ruta))
+
+    def initializePage(self):
+        a = self.asistente
+        r, o = a.resultado, a.opciones
+        estado = r.get("estado", "—")
+        if estado == "VERIFICADA":
+            self.lbl_estado.setText(
+                f"<div style='font-size:18pt;font-weight:800;color:{VERDE}'>"
+                "✔ ADQUISICIÓN VERIFICADA</div><br>La copia es idéntica al indicio.")
+        else:
+            self.lbl_estado.setText(
+                f"<div style='font-size:18pt;font-weight:800;color:{ROJO}'>"
+                f"✘ ADQUISICIÓN {html.escape(estado)}</div><br>"
+                "La copia NO debe usarse como evidencia. Revise la bitácora.")
+        he = r.get("hash_entrada", {})
+        filas = "".join(f"<tr><td><b>{alg.upper()}</b></td><td><tt>{he.get(alg, '—')}</tt></td></tr>"
+                        for alg in o["hashes"])
+        seg = ""
+        if r.get("segundo_sha256") is not None and o["segundo"]:
+            ok = r["segundo_sha256"] == he.get("sha256")
+            seg = (f"<p>Segundo método (SHA-256 independiente): "
+                   f"<b style='color:{VERDE if ok else ROJO}'>"
+                   f"{'coincide' if ok else 'NO coincide'}</b></p>")
+        danados = r.get("sectores_danados") or 0
+        self.detalle.setHtml(
+            f"<p><b>Carpeta:</b> {html.escape(o['carpeta'])}</p>"
+            f"<table cellpadding='4'>{filas}</table>{seg}"
+            + (f"<p style='color:{ROJO}'><b>{danados} sectores ilegibles</b> "
+               "se rellenaron con ceros.</p>" if danados else "")
+            + "<p><b>Archivos generados:</b></p><ul>"
+            + "".join(f"<li>{html.escape(n)}</li>" for n in
+                      (sorted(os.listdir(o['carpeta'])) if os.path.isdir(o['carpeta']) else []))
+            + "</ul>"
+            + (f"<p>SHA-256 de la constancia: <tt>{r['sha256_constancia']}</tt><br>"
+               "Anótelo en el Registro de Cadena de Custodia.</p>"
+               if r.get("sha256_constancia") else "")
+            + "<p>Imprima la constancia (o guárdela como PDF desde el navegador), "
+              "fírmela y anéxela a la cadena de custodia.</p>")
+        existe = os.path.isfile(os.path.join(o["carpeta"], "constancia_adquisicion.html"))
+        self.btn_const.setEnabled(existe)
+
+
+# ───────────────────────── asistente ─────────────────────────
+
+class Asistente(QWizard):
+    def __init__(self, practica=False):
+        super().__init__()
+        self.setWindowTitle(f"{NOMBRE_APP} {VERSION_APP} — {DESCRIPCION_APP}")
+        self.setWindowIcon(QIcon.fromTheme("peritomxos-adquisicion",
+                                           QIcon.fromTheme("drive-harddisk")))
+        self.setWizardStyle(QWizard.ModernStyle)
+        self.setOption(QWizard.NoBackButtonOnLastPage, True)
+        self.setOption(QWizard.NoCancelButtonOnLastPage, True)
+        self.setButtonText(QWizard.NextButton, "Siguiente >")
+        self.setButtonText(QWizard.BackButton, "< Atrás")
+        self.setButtonText(QWizard.CancelButton, "Salir")
+        self.setButtonText(QWizard.FinishButton, "Terminar")
+        self.resize(900, 680)
+        self.clave = None
+        self.caso = {}
+        self.indicio = None
+        self.opciones = {}
+        self.resultado = {}
+        self.identificacion = ""
+        self.p_adq = PaginaAdquisicion()
+        for p in (PaginaInicio(practica), PaginaCaso(), PaginaIndicio(),
+                  PaginaDestino(), PaginaConfirmar(), self.p_adq,
+                  PaginaResultado()):
+            self.addPage(p)
+        self.currentIdChanged.connect(self.al_cambiar)
+
+    @property
+    def indicio_es_archivo(self):
+        return bool(self.field("practica"))
+
+    def al_cambiar(self, _):
+        # durante la adquisición no se puede regresar ni salir con el botón
+        en_adq = self.currentPage() is self.p_adq
+        ultima = self.currentId() == self.pageIds()[-1]
+        self.button(QWizard.CancelButton).setVisible(not (en_adq or ultima))
+
+    def pedir_clave(self):
+        for _ in range(3):
+            clave, ok = QInputDialog.getText(
+                self, NOMBRE_APP,
+                "Leer el disco de evidencia requiere permisos de administrador.\n"
+                "Escriba su contraseña de usuario:", QLineEdit.Password)
+            if not ok:
+                return False
+            rc, _, _ = ejecutar_sudo(["true"], clave, timeout=15)
+            if rc == 0:
+                self.clave = clave
+                return True
+            QMessageBox.warning(self, NOMBRE_APP, "Contraseña incorrecta.")
+        return False
+
+    def nuevo_caso(self):
+        self.clave = None
+        self.caso, self.indicio, self.opciones, self.resultado = {}, None, {}, {}
+        self.identificacion = ""
+        self.restart()
+        self.next()          # directo a «Nuevo caso»
+
+    def reject(self):
+        if self.currentPage() is self.p_adq and not self.p_adq.terminado:
+            self.p_adq.cancelar()
+            return
+        self.clave = None
+        super().reject()
+
+    def done(self, r):
+        self.clave = None
+        super().done(r)
+
+
+def main():
+    if not shutil.which("dc3dd"):
+        print("No se encontró dc3dd.", file=sys.stderr)
+        return 1
+    app = QApplication(sys.argv)
+    app.setApplicationName("tezcatl")
+    app.setDesktopFileName("tezcatl")
+    a = Asistente(practica="--practica" in sys.argv)
+    a.show()
+    return app.exec_()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

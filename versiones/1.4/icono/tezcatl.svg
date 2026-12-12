@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Tezcatl — Comunidad PeritoMX</title>
+  <defs>
+    <linearGradient id="oro" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffe9a3"/><stop offset=".45" stop-color="#d9a52b"/>
+      <stop offset="1" stop-color="#8a5a12"/>
+    </linearGradient>
+    <radialGradient id="obsidiana" cx=".42" cy=".38" r=".75">
+      <stop offset="0" stop-color="#2f4a5c"/><stop offset=".55" stop-color="#101c26"/>
+      <stop offset="1" stop-color="#03070b"/>
+    </radialGradient>
+    <linearGradient id="brillo" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="reflejo" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7fd3ff" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#7fd3ff" stop-opacity=".35"/>
+    </linearGradient>
+    <clipPath id="espejo"><circle cx="128" cy="124" r="70"/></clipPath>
+  </defs>
+
+  <!-- puntas del medallón -->
+  <g fill="url(#oro)" stroke="#5a3a08" stroke-width="2">
+    <path d="M128 4 L144 34 L112 34 Z"/>
+    <path d="M252 124 L222 140 L222 108 Z"/>
+    <path d="M4 124 L34 108 L34 140 Z"/>
+  </g>
+  <!-- aro de oro con greca -->
+  <circle cx="128" cy="124" r="104" fill="url(#oro)" stroke="#5a3a08" stroke-width="3"/>
+  <circle cx="128" cy="124" r="90" fill="#1b3f66" stroke="#5a3a08" stroke-width="2"/>
+  <circle cx="128" cy="124" r="97" fill="none" stroke="#6b4510" stroke-width="7"
+          stroke-dasharray="7 5"/>
+  <circle cx="128" cy="124" r="97" fill="none" stroke="#ffe39a" stroke-width="2"
+          stroke-dasharray="3 9"/>
+
+  <!-- espejo de obsidiana -->
+  <circle cx="128" cy="124" r="78" fill="url(#oro)" stroke="#5a3a08" stroke-width="2"/>
+  <circle cx="128" cy="124" r="70" fill="url(#obsidiana)"/>
+
+  <g clip-path="url(#espejo)">
+    <!-- disco original (izquierda) -->
+    <g transform="translate(92 124)">
+      <circle r="27" fill="url(#oro)" stroke="#5a3a08" stroke-width="2"/>
+      <circle r="17" fill="none" stroke="#8a5a12" stroke-width="1.5" opacity=".7"/>
+      <circle r="6" fill="#3a2606"/>
+      <path d="M-4 4 L18 22" stroke="#e8edf2" stroke-width="5" stroke-linecap="round"/>
+    </g>
+    <!-- línea del espejo -->
+    <rect x="126" y="50" width="4" height="148" fill="#bfe9ff" opacity=".85"/>
+    <!-- reflejo idéntico (derecha) -->
+    <g transform="translate(164 124) scale(-1 1)">
+      <circle r="27" fill="url(#reflejo)" stroke="#bfe9ff" stroke-width="2"/>
+      <circle r="17" fill="none" stroke="#ffffff" stroke-width="1.5" opacity=".6"/>
+      <circle r="6" fill="#0b2a3c"/>
+      <path d="M-4 4 L18 22" stroke="#ffffff" stroke-width="5" stroke-linecap="round" opacity=".8"/>
+    </g>
+    <!-- bits -->
+    <g font-family="DejaVu Sans Mono, monospace" font-size="11" font-weight="700">
+      <text x="72" y="80" fill="#ffd66b">1011</text>
+      <text x="136" y="80" fill="#9fdcff">1011</text>
+      <text x="72" y="176" fill="#ffd66b">0110</text>
+      <text x="136" y="176" fill="#9fdcff">0110</text>
+    </g>
+    <!-- brillo del vidrio -->
+    <ellipse cx="108" cy="78" rx="52" ry="22" fill="url(#brillo)" transform="rotate(-18 108 78)"/>
+  </g>
+
+  <!-- palomita de verificación -->
+  <circle cx="190" cy="186" r="20" fill="#168B50" stroke="#ffffff" stroke-width="3"/>
+  <path d="M180 186 L188 194 L201 178" fill="none" stroke="#ffffff" stroke-width="5"
+        stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- listón tricolor -->
+  <g stroke="#3a2606" stroke-width="1.5">
+    <path d="M62 214 Q128 236 194 214 L196 226 Q128 250 60 226 Z" fill="#ffffff"/>
+    <path d="M62 214 Q84 222 104 226 L104 238 Q82 234 60 226 Z" fill="#168B50"/>
+    <path d="M152 226 Q172 222 194 214 L196 226 Q174 234 152 238 Z" fill="#CE1126"/>
+  </g>
+</svg>

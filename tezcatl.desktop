@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=Tezcatl
+GenericName=Adquisición forense
+Comment=Copia forense guiada con dc3dd: caso, perito, indicio, SHA-256, verificación y constancia · Comunidad PeritoMX
+Icon=tezcatl
+Exec=tezcatl
+Terminal=false
+StartupNotify=true
+Categories=X-PeritoMXOS;X-PeritoMXOS-Adquisicion;
+Keywords=tezcatl;adquisición;dc3dd;imagen;forense;pericial;cadena de custodia;hash;
+Actions=practica;ver;
+
+[Desktop Action practica]
+Name=Modo práctica
+Exec=tezcatl --practica
+
+[Desktop Action ver]
+Name=Ver una copia (contenido y extracción de archivos)
+Exec=tezcatl --ver

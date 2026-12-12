@@ -1,0 +1,43 @@
+<!DOCTYPE html><html lang="es-MX"><head><meta charset="utf-8">
+<title>Constancia de extracción — CI-TIJ/555/2026</title><style>
+body{font:11pt/1.45 "Noto Sans",Arial,sans-serif;max-width:1100px;margin:24px auto;padding:0 16px;color:#111}
+.franja{height:6px;background:linear-gradient(90deg,#168B50 0 33%,#f4f4f4 33% 66%,#CE1126 66%)}
+h1{font-size:17pt;margin:12px 0 2px} h2{font-size:12pt;border-bottom:1px solid #999;margin-top:20px}
+table{border-collapse:collapse;width:100%} th,td{border:1px solid #bbb;padding:4px 6px;text-align:left;vertical-align:top;font-size:9pt}
+th{background:#f1f1f1} .h{font-family:"DejaVu Sans Mono",monospace;font-size:7.5pt;word-break:break-all}
+.f{font-size:8pt;white-space:nowrap} .nota{font-size:9pt;color:#555}
+.firmas{display:flex;gap:40px;margin-top:50px} .firmas div{flex:1;border-top:1px solid #000;padding-top:6px;text-align:center;font-size:10pt}
+</style></head><body><div class="franja"></div>
+<h1>Constancia de extracción forense de archivos</h1>
+<p style="color:#555">PeritoMX · Tezcatl 1.6 — Adquisición forense · Comunidad PeritoMX</p>
+<h2>1. Caso y perito</h2><table>
+<tr><th style="width:30%">Carpeta de investigación / caso</th><td>CI-TIJ/555/2026</td></tr>
+<tr><th>Indicio de origen</th><td>07 — Memoria de prueba con particiones</td></tr>
+<tr><th>Perito que extrae</th><td>María Fernanda López Ruiz · cédula 12345678 · tel. 664 123 4567</td></tr>
+<tr><th>Motivo / solicitud</th><td>Oficio 99/2026: extraer documentos y fotos</td></tr>
+<tr><th>Inicio / término</th><td>11/12/2026 17:35:29 (PST, UTC-08:00) — 11/12/2026 17:35:29 (PST, UTC-08:00)</td></tr></table>
+<h2>2. Copia forense de origen</h2><table>
+<tr><th style="width:30%">Carpeta</th><td>/media/perito/DESTINO/CI-TIJ_555_2026_IND-07_20261211-173523</td></tr>
+<tr><th>Archivo(s) de imagen</th><td>CI-TIJ_555_2026_IND-07.dd</td></tr>
+<tr><th>SHA-256 de la constancia de adquisición</th><td class="h">10fde074edc37ab4c7a20b6d3f82c166316280a9966559c387d3e7b1c7533de5</td></tr>
+<tr><th>SHA-256 verificado antes de extraer</th><td class="h">10fde074edc37ab4c7a20b6d3f82c166316280a9966559c387d3e7b1c7533de5<br>11/12/2026 17:35:25 (UTC-08:00, UTC-08:00)</td></tr>
+<tr><th>Resultado de la verificación</th><td><b style="color:#168B50">ÍNTEGRA: SHA-256 idéntico al de la constancia de adquisición</b></td></tr>
+<tr><th>Partición</th><td>1 · Ext4 «PRUEBA» · inicio en el sector 2048</td></tr></table>
+<h2>3. Archivos extraídos</h2>
+<table><tr><th>#</th><th>Ruta original → archivo extraído</th><th>Inodo / MFT</th><th>Estado</th><th>Tamaño</th>
+<th>Fechas originales (M modificado, A accedido, C cambio de metadatos, B creado)</th><th>Hash del archivo extraído</th><th>Completo</th></tr><tr><td>1</td><td>/Documentos/borrar.txt<br><span class='h'>→ archivos/Documentos/borrar.txt</span></td><td>14</td><td style='color:#CE1126'>BORRADO</td><td>24 bytes</td><td class='f'>M 11/12/2026 17:33:22 (PST, UTC-08:00)<br>A 11/12/2026 17:33:22 (PST, UTC-08:00)<br>C 11/12/2026 17:33:22 (PST, UTC-08:00)<br>B 11/12/2026 17:33:22 (PST, UTC-08:00)</td><td class='h'>SHA-256 2e36b5248f9a483f1ac3f3e53dc9752e68a427e65e55f0b3d47088cfb2337261<br>MD5 e59825f9171a4cc8bbae997e1199045d</td><td>✔ (borrado: revisar contenido)</td></tr><tr><td>2</td><td>/Documentos/datos.bin<br><span class='h'>→ archivos/Documentos/datos.bin</span></td><td>15</td><td style='color:#111'>Asignado</td><td>3 000 000 bytes</td><td class='f'>M 11/12/2026 17:33:22 (PST, UTC-08:00)<br>A 11/12/2026 17:33:22 (PST, UTC-08:00)<br>C 11/12/2026 17:33:22 (PST, UTC-08:00)<br>B 11/12/2026 17:33:22 (PST, UTC-08:00)</td><td class='h'>SHA-256 1096961c5423ca4b74973a07d855572ebc7d95c9f45110f7a0f768e249dfd547<br>MD5 e2e84a56f02fee21f3645a348932f0a9</td><td>✔</td></tr><tr><td>3</td><td>/Documentos/nota.txt<br><span class='h'>→ archivos/Documentos/nota.txt</span></td><td>16</td><td style='color:#111'>Asignado</td><td>44 bytes</td><td class='f'>M 11/12/2026 17:33:22 (PST, UTC-08:00)<br>A 11/12/2026 17:33:22 (PST, UTC-08:00)<br>C 11/12/2026 17:33:22 (PST, UTC-08:00)<br>B 11/12/2026 17:33:22 (PST, UTC-08:00)</td><td class='h'>SHA-256 6bad7828179dfb884b972fb58ac3302d8c94bb6e55a2e0f4cfdfc355c5df04b5<br>MD5 4af86091868d9ad36763783b235d891b</td><td>✔</td></tr><tr><td>4</td><td>/Fotos/evidencia.jpg<br><span class='h'>→ archivos/Fotos/evidencia.jpg</span></td><td>18</td><td style='color:#111'>Asignado</td><td>1 668 bytes</td><td class='f'>M 11/12/2026 17:33:22 (PST, UTC-08:00)<br>A 11/12/2026 17:33:22 (PST, UTC-08:00)<br>C 11/12/2026 17:33:22 (PST, UTC-08:00)<br>B 11/12/2026 17:33:22 (PST, UTC-08:00)</td><td class='h'>SHA-256 6a02bda9fddf18ca5ed71418d66bd6daf1087bfba0db31dc4b1fe1ddce38c720<br>MD5 b0a1652222150332fc91cdd311ac2548</td><td>✔</td></tr></table>
+
+<h2>4. Método</h2>
+<p>Los archivos se leyeron directamente de la imagen forense con <b>The Sleuth Kit 4.12.1</b>
+(<i>icat</i> e <i>istat</i>) <b>sin montarla</b>, por lo que la copia de origen no se modificó; su
+SHA-256 se verificó antes de la extracción. El hash de cada archivo se calculó al momento de
+extraerlo. Los metadatos completos de cada archivo (atributos, fechas $STANDARD_INFORMATION y
+$FILE_NAME en NTFS, clústeres) están en la carpeta <i>metadatos/</i>. A los archivos extraídos se
+les asignaron las fechas originales de modificación y acceso; la fecha de creación no se puede
+conservar en el sistema de destino (tmpfs) y consta en esta constancia.
+Los archivos borrados se recuperan en la medida en que sus datos no hayan sido sobrescritos.
+Los hashes de todos los archivos de esta carpeta están en <i>SHA256SUMS</i>.</p>
+<div class="firmas"><div>María Fernanda López Ruiz<br>Perito · Cédula 12345678<br>Firma</div>
+<div>Nombre, cargo y firma<br>de quien recibe / testigo</div></div>
+<p class="nota">Documento generado automáticamente. Es un apoyo técnico: no sustituye el Registro
+de Cadena de Custodia (RCC).</p></body></html>
